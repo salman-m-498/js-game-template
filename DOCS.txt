@@ -1,0 +1,1233 @@
+================================================================================
+  JS GAME TEMPLATE — API REFERENCE
+  Last updated: March 15, 2026
+================================================================================
+
+This document covers every module in the template. Modules are grouped by
+directory. Each entry describes the class or object, its constructor (where
+applicable), and all public methods and properties with practical examples.
+
+--------------------------------------------------------------------------------
+  TABLE OF CONTENTS
+--------------------------------------------------------------------------------
+
+  CORE
+    1.  EventBus            (src/core/EventBus.js)
+    2.  GameLoop            (src/core/GameLoop.js)
+    3.  InputManager        (src/core/InputManager.js)
+    4.  MathUtils           (src/core/MathUtils.js)
+    5.  Point               (src/core/Point.js)
+    6.  Vector2             (src/core/Vector2.js)
+    7.  Rectangle           (src/core/Rectangle.js)
+
+  ENTITIES
+    8.  GameObject          (src/entities/GameObject.js)
+    9.  Camera              (src/entities/Camera.js)
+
+  SYSTEMS
+    10. GameManager         (src/systems/GameManager.js)
+    11. ScoreSystem         (src/systems/Score.js)
+    12. ParticleSystem      (src/systems/ParticleSystem.js)
+    13. CollisionUtils      (src/systems/Collision.js)
+
+  RENDERING
+    14. Renderer            (src/rendering/Renderer.js)
+    15. ArcadeRenderer      (src/rendering/ArcadeRenderer.js)
+
+  CONSTANTS
+    16. GAME_STATES         (src/constants/GameStates.js)
+
+
+================================================================================
+  CORE
+================================================================================
+
+--------------------------------------------------------------------------------
+  1. EventBus
+     src/core/EventBus.js
+--------------------------------------------------------------------------------
+
+A singleton publish/subscribe message bus. Import and use the same instance
+across every module — no need to pass it around manually.
+
+  import { EventBus } from './core/EventBus.js';
+
+METHODS
+
+  on(event, handler) → Function
+    Subscribe to an event. Returns an unsubscribe function for convenience.
+
+      const unsub = EventBus.on('player:died', (data) => {
+          console.log('Player died with score', data.score);
+      });
+      unsub(); // unsubscribe later
+
+  once(event, handler)
+    Subscribe to an event and automatically unsubscribe after the first call.
+    Useful for one-time transitions such as a "game ready" signal.
+
+      EventBus.once('game:start', () => {
+          spawnFirstEnemy();
+      });
+
+  off(event, handler)
+    Manually unsubscribe a specific handler from an event.
+
+      EventBus.off('player:died', myHandler);
+
+  emit(event, data)
+    Fire an event and pass an optional data payload to all subscribers.
+    Listeners registered with once() are automatically removed after firing.
+
+      EventBus.emit('enemy:defeated', { x: 300, y: 150, points: 50 });
+
+  clear(event?)
+    Remove all listeners for a specific event, or clear every listener when
+    called with no argument. Call this on game restart to prevent stale
+    handlers from previous sessions.
+
+      EventBus.clear('player:died'); // clear one event
+      EventBus.clear();              // clear everything
+
+
+--------------------------------------------------------------------------------
+  2. GameLoop
+     src/core/GameLoop.js
+--------------------------------------------------------------------------------
+
+A requestAnimationFrame-based loop that delivers a fixed, capped delta time
+to your update and render functions. The delta cap prevents the "spiral of
+death" when the tab is backgrounded or the CPU spikes.
+
+  import { GameLoop } from './core/GameLoop.js';
+
+CONSTRUCTOR
+
+  new GameLoop({ update, render, canvas, maxDt? })
+
+    update   (dt: number) => void
+      Called once per frame with dt in seconds (capped to maxDt).
+
+    render   (ctx: CanvasRenderingContext2D) => void
+      Called immediately after update with the 2D context.
+
+    canvas   HTMLCanvasElement
+      The loop extracts the 2D context from this element.
+
+    maxDt    number  (default: 0.05)
+      Maximum delta time in seconds. Keeps physics stable during frame drops.
+
+METHODS
+
+  start()
+    Begin the loop. Safe to call multiple times — ignores the call if already
+    running.
+
+      const loop = new GameLoop({ update, render, canvas });
+      loop.start();
+
+  stop()
+    Halt the loop. Cancels the pending animation frame.
+
+      loop.stop();
+
+EXAMPLE
+
+  const loop = new GameLoop({
+      canvas,
+      update(dt) {
+          player.x += player.speed * dt;
+      },
+      render(ctx) {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          player.draw(ctx);
+      },
+  });
+  loop.start();
+
+
+--------------------------------------------------------------------------------
+  3. InputManager
+     src/core/InputManager.js
+--------------------------------------------------------------------------------
+
+Centralizes keyboard, mouse, and touch input. All state is polled inside the
+game loop rather than using scattered event listeners. Touch events are
+proxied to the mouse state so mobile and desktop share the same API.
+
+  import { InputManager } from './core/InputManager.js';
+
+CONSTRUCTOR
+
+  new InputManager(canvas: HTMLCanvasElement)
+    Attaches all listeners to the window (keyboard) and the canvas (mouse,
+    touch, wheel). Sets tabindex on the canvas so it can receive key events.
+
+POLLING METHODS
+
+  isDown(code) → boolean
+    True every frame while the key is held.
+
+      if (input.isDown('ArrowLeft')) player.x -= speed * dt;
+
+  isJustPressed(code) → boolean
+    True only on the single frame the key was first pressed. Ideal for
+    actions that should not repeat while held (firing, jumping, toggling).
+
+      if (input.isJustPressed('Space')) player.jump();
+
+  isJustReleased(code) → boolean
+    True only on the frame a key was released. Useful for charge-release
+    mechanics.
+
+      if (input.isJustReleased('KeyZ')) releaseChargedShot();
+
+MOUSE PROPERTIES (input.mouse)
+
+  x, y          Canvas-relative coordinates (accounts for CSS scaling).
+  left          True while left mouse button is held.
+  right         True while right mouse button is held.
+  middle        True while middle mouse button is held.
+  justLeft      True on the frame left button was clicked (also set by touch).
+  justRight     True on the frame right button was clicked.
+  wheel         Raw deltaY from the last wheel event (reset each frame).
+
+      if (input.mouse.justLeft) fireAt(input.mouse.x, input.mouse.y);
+
+OTHER METHODS
+
+  update()
+    MUST be called at the end of every game loop frame. Clears justPressed,
+    justReleased, justLeft, justRight, and wheel state.
+
+      // Always the last thing in your update():
+      input.update();
+
+  destroy()
+    Removes all event listeners. Call when tearing down a scene or running
+    tests.
+
+      input.destroy();
+
+KEY CODE REFERENCE
+
+  Use KeyboardEvent.code values (layout-independent):
+    'Space', 'Enter', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft',
+    'ArrowRight', 'KeyA'–'KeyZ', 'Digit0'–'Digit9', 'ShiftLeft', etc.
+
+
+--------------------------------------------------------------------------------
+  4. MathUtils
+     src/core/MathUtils.js
+--------------------------------------------------------------------------------
+
+A plain object of stateless math helpers. Import and call directly — no
+instantiation needed.
+
+  import { MathUtils } from './core/MathUtils.js';
+
+ANGLE HELPERS
+
+  toRad(degrees) → number
+    Convert degrees to radians.
+      MathUtils.toRad(90) // 1.5708
+
+  toDeg(radians) → number
+    Convert radians to degrees.
+      MathUtils.toDeg(Math.PI) // 180
+
+  normalizeAngle(angle) → number
+    Wrap any angle (radians) into the range [-PI, PI].
+      MathUtils.normalizeAngle(7) // ~0.717
+
+  angleDiff(a, b) → number
+    Shortest signed difference from angle a to angle b (radians). Handles
+    wrap-around cleanly.
+      MathUtils.angleDiff(0, Math.PI * 1.5) // -PI/2 (go CCW)
+
+  lerpAngle(a, b, t) → number
+    Interpolate between two angles without flipping at the PI/-PI boundary.
+      MathUtils.lerpAngle(0, Math.PI, 0.5) // PI/2
+
+RANGE & CLAMPING
+
+  clamp(value, min, max) → number
+    Constrain a value to [min, max].
+      MathUtils.clamp(150, 0, 100) // 100
+
+  remap(value, inMin, inMax, outMin, outMax) → number
+    Map a value from one range to another.
+      MathUtils.remap(0.5, 0, 1, 0, 100) // 50
+
+  remapClamped(value, inMin, inMax, outMin, outMax) → number
+    Same as remap but clamps the output to [outMin, outMax].
+      MathUtils.remapClamped(2, 0, 1, 0, 100) // 100
+
+INTERPOLATION
+
+  lerp(a, b, t) → number
+    Linear interpolation between a and b.
+      MathUtils.lerp(0, 100, 0.25) // 25
+
+  smoothstep(a, b, t) → number
+    Ease in/out interpolation using the cubic smoothstep curve.
+      MathUtils.smoothstep(0, 100, 0.5) // 50 (feels slower near ends)
+
+  smootherstep(a, b, t) → number
+    Quintic smoothstep — zero first and second derivatives at endpoints.
+    Smoother than smoothstep for camera or animation work.
+
+EASING
+
+  easeInQuad(t) → number       Accelerating from zero.
+  easeOutQuad(t) → number      Decelerating to zero.
+  easeInOutQuad(t) → number    Accelerate then decelerate.
+  easeOutBack(t, overshoot?) → number
+    Overshoots the target and springs back. overshoot defaults to 1.70158.
+      // Animate a score pop-up that bounces into view:
+      element.scale = MathUtils.easeOutBack(progress);
+
+  easeOutBounce(t) → number
+    Simulates a bouncing ball landing.
+      // Drop a block onto a surface and have it bounce:
+      obj.y = MathUtils.lerp(startY, landY, MathUtils.easeOutBounce(t));
+
+RANDOMNESS
+
+  randFloat(min, max) → number
+    Random float in [min, max).
+      MathUtils.randFloat(-1, 1) // e.g. 0.347
+
+  randInt(min, max) → number
+    Random integer in [min, max] inclusive.
+      MathUtils.randInt(1, 6) // dice roll
+
+  randChoice(arr) → any
+    Pick a random element from an array.
+      MathUtils.randChoice(['red', 'green', 'blue'])
+
+  shuffle(arr) → arr
+    Fisher-Yates shuffle in place. Returns the same array.
+      MathUtils.shuffle([1, 2, 3, 4, 5])
+
+  weightedChoice(items, weights) → any
+    Pick from items where each item's probability is proportional to its
+    weight. Useful for loot tables.
+      MathUtils.weightedChoice(['common', 'rare', 'legendary'], [70, 25, 5])
+
+OSCILLATION
+
+  wave01(time, speed?) → number
+    Sine wave normalized to [0, 1]. Pass elapsed seconds as time.
+      // Pulse an enemy's opacity:
+      ctx.globalAlpha = MathUtils.wave01(elapsed, 2); // 2 cycles per second
+
+  pingpong(t, length) → number
+    Value bounces between 0 and length instead of wrapping.
+      MathUtils.pingpong(3.5, 2) // 0.5
+
+SNAP & GRID
+
+  snap(value, step) → number
+    Round to the nearest multiple of step.
+      MathUtils.snap(37, 10) // 40
+
+  toGrid(wx, wy, cellSize) → { col, row }
+    Convert a world position to a grid cell index.
+      MathUtils.toGrid(150, 80, 32) // { col: 4, row: 2 }
+
+  fromGrid(col, row, cellSize) → { x, y }
+    Convert a grid cell index to the world-space center of that cell.
+      MathUtils.fromGrid(4, 2, 32) // { x: 144, y: 80 }
+
+COLOR
+
+  lerpColor(hexA, hexB, t) → string
+    Interpolate between two hex color strings. Returns a hex string.
+      MathUtils.lerpColor('#ff0000', '#0000ff', 0.5) // '#7f007f'
+
+
+--------------------------------------------------------------------------------
+  5. Point
+     src/core/Point.js
+--------------------------------------------------------------------------------
+
+A 2D point with a comprehensive set of geometry operations. All arithmetic
+methods return a new Point (immutable style); mutation methods return `this`
+for chaining. Vector2 and GameObject extend this class.
+
+  import { Point } from './core/Point.js';
+
+CONSTRUCTOR
+
+  new Point(x?, y?)   defaults to (0, 0)
+
+FACTORY METHODS
+
+  Point.from({ x, y })            Create from a plain object.
+  Point.fromPolar(angle, radius)  Create from polar coordinates.
+  Point.fromArray([x, y])         Create from a two-element array.
+  Point.zero()                    Shorthand for new Point(0, 0).
+  Point.centroid(points[])        Average position of an array of points.
+  Point.boundingCenter(points[])  Center of the axis-aligned bounding box
+                                  enclosing all points.
+
+IMMUTABLE ARITHMETIC (return new Point)
+
+  add(other)          p.add({ x: 10, y: 0 })
+  subtract(other)     p.subtract(other)
+  scale(factor)       p.scale(2)       — multiply both components
+  negate()            p.negate()       — flip sign
+  floor()             p.floor()        — pixel-snap
+  round()             p.round()
+
+MUTABLE METHODS (return this)
+
+  set(x, y)           p.set(100, 200)
+  copyFrom(other)     p.copyFrom(other)
+  addInPlace(other)   p.addInPlace(velocity)
+  subtractInPlace(other)
+  scaleInPlace(factor)
+
+DISTANCE
+
+  distanceTo(other) → number       Euclidean distance.
+  distanceToSq(other) → number     Squared distance — faster for comparisons.
+  manhattanDistanceTo(other) → number
+  magnitude() → number             Length of this point as a vector.
+  magnitudeSq() → number
+
+ANGLES
+
+  angleTo(other) → number
+    Angle in radians from this point toward other. 0 = right, PI/2 = down.
+      const aim = player.angleTo(mouse);
+
+  angle() → number
+    Angle of this point treated as a vector from origin.
+
+MIDPOINT & CENTROIDS
+
+  midpointTo(other) → Point
+    Midpoint between this and another point.
+
+INTERPOLATION
+
+  lerp(other, t) → Point
+    Linearly interpolate from this point toward other at factor t.
+      const pos = start.lerp(end, 0.1); // move 10% toward end
+
+  smoothstep(other, t) → Point
+    Same as lerp but with an ease in/out curve applied to t.
+
+DIRECTION & PROJECTION
+
+  directionTo(other) → Point
+    Normalized unit vector pointing from this toward other.
+      const dir = player.directionTo(enemy);
+      player.x += dir.x * speed * dt;
+
+  normalize() → Point
+    Normalize this point as a direction vector.
+
+  dot(other) → number
+    Dot product. Positive = same general direction, 0 = perpendicular,
+    negative = opposing.
+
+  cross(other) → number
+    2D cross product (scalar z component). Positive means other is
+    counter-clockwise from this.
+
+ROTATION
+
+  rotate(angle) → Point
+    Rotate around the origin by angle radians.
+
+  rotateAround(pivot, angle) → Point
+    Rotate around an arbitrary pivot point.
+      const rotated = corner.rotateAround(center, Math.PI / 4);
+
+CONVERSION
+
+  toArray() → [x, y]
+  toString() → "Point(x.xx, y.xx)"
+  clone() → Point
+
+
+--------------------------------------------------------------------------------
+  6. Vector2
+     src/core/Vector2.js
+--------------------------------------------------------------------------------
+
+Extends Point with physics and velocity helpers. Use Vector2 for anything
+that represents a direction or velocity, and Point for positions.
+
+  import { Vector2 } from './core/Vector2.js';
+
+CONSTRUCTOR
+
+  new Vector2(x?, y?)
+
+FACTORY METHODS
+
+  Vector2.zero()            (0, 0)
+  Vector2.up()              (0, -1)
+  Vector2.down()            (0, 1)
+  Vector2.left()            (-1, 0)
+  Vector2.right()           (1, 0)
+  Vector2.fromAngle(angle)  Unit vector at this radian angle.
+  Vector2.from({ x, y })    Convert from a plain object or Point.
+
+ADDITIONAL METHODS (beyond Point)
+
+  normalize() → Vector2
+    Return a unit-length copy. Returns zero vector if magnitude is zero.
+      const dir = velocity.normalize();
+
+  clampMagnitude(max) → Vector2
+    Limit the length of the vector. Useful for capping player speed.
+      velocity = velocity.clampMagnitude(maxSpeed);
+
+  applyDrag(drag) → Vector2
+    Multiply both components by (1 - drag). Typical range: 0.01–0.2.
+      velocity = velocity.applyDrag(0.05); // gentle air resistance
+
+  reflect(normal) → Vector2
+    Reflect off a surface with the given unit normal.
+      velocity = velocity.reflect(wallNormal);
+
+  projectOnto(onto) → Vector2
+    Return the component of this vector along `onto`.
+      const along = vel.projectOnto(groundSlope);
+
+  perpendicular() → Vector2
+    Rotate 90 degrees clockwise.
+      const tangent = normal.perpendicular();
+
+  clampComponents(min, max) → Vector2
+    Clamp each component independently.
+      v.clampComponents(-500, 500)
+
+  angleBetween(other) → number
+    Unsigned angle in radians between two vectors (0–PI).
+      const angle = v1.angleBetween(v2);
+
+  lerp(other, t) → Vector2
+    Linear interpolation toward another vector.
+
+  applyForce(force, mass, dt) → Vector2
+    Add an acceleration-based force: returns velocity + (force / mass) * dt.
+      velocity = velocity.applyForce(gravity, player.mass, dt);
+
+  integrate(velocity, dt) → Vector2
+    Return: position + velocity * dt. Use to step position forward.
+      position = position.integrate(velocity, dt);
+
+EXAMPLE — simple physics
+
+  let pos = new Vector2(100, 100);
+  let vel = Vector2.zero();
+  const gravity = new Vector2(0, 800);
+
+  function update(dt) {
+      vel = vel.applyForce(gravity, 1, dt);
+      vel = vel.applyDrag(0.01);
+      vel = vel.clampMagnitude(600);
+      pos = pos.integrate(vel, dt);
+  }
+
+
+--------------------------------------------------------------------------------
+  7. Rectangle
+     src/core/Rectangle.js
+--------------------------------------------------------------------------------
+
+Axis-aligned bounding rectangle used for collision broad phases and layout.
+x and y refer to the top-left corner.
+
+  import { Rectangle } from './core/Rectangle.js';
+
+CONSTRUCTOR
+
+  new Rectangle(x?, y?, width?, height?)
+
+FACTORY METHODS
+
+  Rectangle.fromCenter(cx, cy, width, height)
+    Create centered on (cx, cy).
+      const r = Rectangle.fromCenter(canvas.width / 2, canvas.height / 2, 200, 100);
+
+  Rectangle.fromPoints(p1, p2)
+    Bounding box between two corner points.
+
+  Rectangle.fromPointArray(points[])
+    Tightest bounding box enclosing all points in the array.
+      const bounds = Rectangle.fromPointArray(polygon.vertices);
+
+COMPUTED PROPERTIES (read-only)
+
+  left, right, top, bottom
+  centerX, centerY, center (→ Point)
+  topLeft, topRight, bottomLeft, bottomRight (→ Point)
+  corners (→ Point[4])
+  perimeter → number
+  area → number
+
+TESTS
+
+  containsPoint(p) → boolean
+    True if the point lies inside or on the rectangle boundary.
+      if (bounds.containsPoint(input.mouse)) highlight();
+
+  intersects(other) → boolean
+    True if the two rectangles overlap.
+      if (playerRect.intersects(enemyRect)) handleCollision();
+
+  contains(other) → boolean
+    True if `other` is fully enclosed within this rectangle.
+
+TRANSFORMS (return new Rectangle)
+
+  expand(amount)
+    Grow outward on all sides. Useful for adding a margin to bounds.
+      const hitbox = bounds.expand(8);
+
+  intersection(other) → Rectangle | null
+    The overlapping region, or null if they do not overlap.
+
+  union(other) → Rectangle
+    Smallest rectangle enclosing both.
+
+  translate(dx, dy) → Rectangle
+    Move by offset without mutating.
+
+  clone() → Rectangle
+  toString() → "Rect(x, y, w×h)"
+
+
+================================================================================
+  ENTITIES
+================================================================================
+
+--------------------------------------------------------------------------------
+  8. GameObject
+     src/entities/GameObject.js
+--------------------------------------------------------------------------------
+
+The base class for every game object. Position (x, y) is the world-space
+center. Extend this class for players, enemies, projectiles, tiles, etc.
+
+  import { GameObject } from './entities/GameObject.js';
+
+CONSTRUCTOR
+
+  new GameObject(x?, y?, width?, height?, rotation?)
+    rotation is in radians, default 0.
+
+PROPERTIES
+
+  x, y          World-space center position.
+  width, height Local bounding box dimensions.
+  rotation      Rotation in radians.
+  active        Set false to skip this object during update/draw loops.
+  visible       Set false to skip drawing but still update.
+  name          Optional string tag for identification.
+
+POSITION HELPERS
+
+  center → Point       Current center as a Point instance.
+  center = p           Set center from a Point.
+
+BOUNDS
+
+  getBroadBounds() → { left, right, top, bottom }
+    Axis-aligned bounds accounting for rotation. Use as a broad-phase check
+    before running expensive SAT collision.
+
+  getBroadRect() → Rectangle
+    Same as getBroadBounds() wrapped in a Rectangle instance.
+
+  getAABB() → Rectangle
+    Tight AABB ignoring rotation — faster when rotation is zero.
+
+COLLISION
+
+  getVertices() → Point[]
+    Four world-space rotated corners used for SAT collision.
+    Call this when passing the object to CollisionUtils.checkSAT().
+
+      if (CollisionUtils.checkAABBAndSAT(playerObj, enemyObj)) {
+          handleHit();
+      }
+
+GEOMETRY HELPERS
+
+  distanceTo(other) → number
+    Distance from this object's center to another object or {x,y} point.
+
+  angleTo(other) → number
+    Angle in radians from this center toward another object or point.
+
+  midpointTo(other) → Point
+    Midpoint between this center and another object's center.
+
+  rotatePoint(px, py) → Point
+    Rotate a local-space offset into world space. Useful for attaching
+    child objects at a fixed local position.
+
+LIFECYCLE HOOKS
+
+  update(dt, input)    Override to add per-frame logic.
+  draw(ctx)            Override to render the object.
+
+EXAMPLE
+
+  class Enemy extends GameObject {
+      constructor(x, y) {
+          super(x, y, 32, 32);
+          this.speed = 80;
+      }
+      update(dt) {
+          this.x += this.speed * dt;
+      }
+      draw(ctx) {
+          ctx.fillStyle = 'red';
+          ctx.fillRect(this.x - 16, this.y - 16, 32, 32);
+      }
+  }
+
+
+--------------------------------------------------------------------------------
+  9. Camera
+     src/entities/Camera.js
+--------------------------------------------------------------------------------
+
+A 2D scroll camera supporting smooth follow, zoom, world-bounds clamping,
+and screen shake. Wrap world-space draw calls between begin() and end().
+
+  import { Camera } from './entities/Camera.js';
+
+CONSTRUCTOR
+
+  new Camera(viewWidth, viewHeight)
+
+PROPERTIES
+
+  x, y      Current camera center in world space.
+  zoom      Scale factor. 1 = no zoom, 2 = double size.
+  deadZone  Pixel radius around the target in which the camera will not
+            move. Prevents micro-jitter.
+
+FOLLOW & SNAP
+
+  follow(target, dt, speed?)
+    Smoothly follow any {x, y} object. Higher speed = snappier (default 5).
+    Uses an exponential decay rather than a fixed lerp so behavior is
+    frame-rate independent.
+
+      camera.follow(player, dt, 8); // fairly snappy
+
+  snapTo(x, y)
+    Instantly place the camera. Use on scene transitions to avoid the
+    camera sliding in from a previous position.
+
+WORLD BOUNDS
+
+  clampToBounds(worldX, worldY, worldWidth, worldHeight)
+    Prevent the camera from showing outside the world rectangle. Call after
+    follow() each frame.
+
+      camera.follow(player, dt);
+      camera.clampToBounds(0, 0, worldWidth, worldHeight);
+
+TRANSFORM APPLICATION
+
+  begin(ctx)
+    Save context state and apply the camera transform. All draw calls after
+    this will be in world space.
+
+  end(ctx)
+    Restore the context to screen space. Draw HUD elements after this.
+
+      camera.begin(ctx);
+          player.draw(ctx);
+          for (const e of enemies) e.draw(ctx);
+      camera.end(ctx);
+      hud.draw(ctx);  // drawn in screen space
+
+COORDINATE CONVERSION
+
+  worldToScreen(wx, wy) → { x, y }
+    Convert a world-space position to screen pixels. Use to place UI elements
+    above world objects (health bars, name tags).
+
+  screenToWorld(sx, sy) → { x, y }
+    Convert screen-space mouse coordinates to world space.
+      const worldMouse = camera.screenToWorld(input.mouse.x, input.mouse.y);
+
+SCREEN SHAKE
+
+  shake(intensity, duration)
+    Trigger a shake. intensity is the pixel radius of random offset;
+    duration is in seconds. Multiple calls take the maximum duration.
+
+      camera.shake(12, 0.4); // sharp hit
+      camera.shake(6, 0.2);  // light graze
+
+  update(dt)
+    Advance the shake timer. Call once per frame.
+
+      camera.update(dt);
+
+
+================================================================================
+  SYSTEMS
+================================================================================
+
+--------------------------------------------------------------------------------
+  10. GameManager
+      src/systems/GameManager.js
+--------------------------------------------------------------------------------
+
+A finite state machine managing game flow. The default states are defined in
+GAME_STATES. Extend this class and override lifecycle hooks to inject your
+own logic at each transition.
+
+  import { GameManager } from './systems/GameManager.js';
+
+CONSTRUCTOR
+
+  new GameManager({ initialState?, allowedTransitions?, onReset? })
+
+    initialState         Defaults to GAME_STATES.MENU.
+    allowedTransitions   Optional map of { fromState: ['toState', ...] }.
+                         When omitted, all transitions are permitted.
+    onReset              Callback fired when start() is called.
+
+STATE QUERIES
+
+  getState() → string        Current state string.
+  getPrevState() → string    Previous state (before last transition).
+  is(state) → boolean        True if current state matches.
+  isMenu() → boolean
+  isPlaying() → boolean
+  isPaused() → boolean
+  isGameOver() → boolean
+
+STATE TRANSITIONS
+
+  setState(newState) → boolean
+    Transition to a new state. Fires onExit<Prev> and onEnter<New> lifecycle
+    hooks, then emits 'stateChange' on the EventBus. Returns false if the
+    transition was blocked by allowedTransitions.
+
+  start()       MENU → PLAYING. Also calls onReset if provided.
+  pause()       PLAYING → PAUSED.
+  resume()      PAUSED → PLAYING.
+  togglePause() Toggle between PLAYING and PAUSED.
+  toMenu()      Any → MENU.
+  toGameOver()  Any → GAMEOVER.
+  toWin()       Any → WIN.
+
+LIFECYCLE HOOKS (override in subclass)
+
+  onEnterMenu()    onExitMenu()
+  onEnterPlaying() onExitPlaying()
+  onEnterPaused()  onExitPaused()
+  onEnterGameover() onExitGameover()
+
+  These are called automatically by setState(). Good places to spawn objects,
+  save scores, play music, etc.
+
+EXAMPLE
+
+  class MyGame extends GameManager {
+      onEnterPlaying() {
+          spawnLevel();
+          music.play('game');
+      }
+      onEnterGameover() {
+          score.save();
+          music.play('gameover');
+      }
+  }
+
+  const gm = new MyGame({ onReset: () => resetAllObjects() });
+
+  // In update():
+  if (input.isJustPressed('Escape')) gm.togglePause();
+  if (player.isDead) gm.toGameOver();
+
+  // In render():
+  if (gm.isMenu())    drawMenu(ctx);
+  if (gm.isPlaying()) drawGame(ctx);
+  if (gm.isPaused())  { drawGame(ctx); drawPauseOverlay(ctx); }
+  if (gm.isGameOver()) drawGameOver(ctx);
+
+
+--------------------------------------------------------------------------------
+  11. ScoreSystem
+      src/systems/Score.js
+--------------------------------------------------------------------------------
+
+Manages points, a time-decaying multiplier combo, in-session best tracking,
+and a localStorage leaderboard.
+
+  import { ScoreSystem } from './systems/Score.js';
+
+CONSTRUCTOR
+
+  new ScoreSystem({ storageKey?, comboWindow?, comboTiers? })
+
+    storageKey    localStorage key for the leaderboard array.
+    comboWindow   Seconds of inactivity before the combo resets (default 3.5).
+    comboTiers    Array of { hits, multiplier } sorted highest-first. The
+                  first tier whose hits threshold is met is used.
+
+SCORING
+
+  add(base)
+    Add points multiplied by the current combo multiplier.
+      score.add(10); // adds 10, or 20 at x2 combo, etc.
+
+  addRaw(points)
+    Add points directly, bypassing the combo multiplier.
+      score.addRaw(100); // bonus for completing a level
+
+COMBO
+
+  hit()
+    Register a combo hit. Resets the decay timer. Returns the new multiplier
+    if a tier was just crossed, otherwise null.
+
+      const newMult = score.hit();
+      if (newMult) particles.burst(x, y, '#ffee00');
+
+  resetCombo()
+    Immediately reset the combo to 0 and multiplier to 1.
+
+  combo (getter) → { count, timer, multiplier, barFill }
+    Read-only snapshot of current combo state. barFill is 0–1 — suitable
+    for passing directly to ArcadeRenderer.progressBar().
+
+      ArcadeRenderer.progressBar(ctx, x, y, w, h, score.combo.barFill, color);
+
+PER-FRAME
+
+  update(dt)
+    Advance the combo decay timer. Call once per frame while playing.
+
+RESET & PERSISTENCE
+
+  reset()
+    Zero the score and reset the combo. Call at game start.
+
+  syncBest()
+    Compare current points to best and update best if higher. Returns best.
+
+  save()
+    Append the current score to the leaderboard in localStorage and sync best.
+      score.save(); // call on game over
+
+  load() → Array
+    Raw leaderboard array from localStorage.
+
+  loadBest()
+    Load the highest score from the leaderboard into best. Call at startup.
+      score.loadBest();
+
+  clearLeaderboard()
+    Delete the leaderboard from localStorage and reset best to 0.
+
+
+--------------------------------------------------------------------------------
+  12. ParticleSystem
+      src/systems/ParticleSystem.js
+--------------------------------------------------------------------------------
+
+A fixed-size pool of particles. After the initial allocation there are zero
+heap operations per frame, which keeps the garbage collector quiet.
+
+  import { ParticleSystem } from './systems/ParticleSystem.js';
+
+CONSTRUCTOR
+
+  new ParticleSystem(maxParticles?)
+    maxParticles defaults to 400. Size this to the worst-case simultaneous
+    active particle count for your game.
+
+PER-FRAME
+
+  update(dt)
+    Advance all active particles: move, apply drag, apply gravity, fade alpha.
+
+  draw(ctx)
+    Draw all active particles. Supports four types: 'square', 'circle',
+    'spark', and 'ring'.
+
+BUILT-IN EMITTERS
+
+  burst(x, y, color, count?)
+    Generic impact or tile-destroy burst. Mix of squares and sparks with an
+    expanding ring.
+      particles.burst(enemy.x, enemy.y, '#ff4444');
+
+  hit(x, y, color, count?)
+    Small chip effect — use for damage events where the object is not
+    destroyed.
+      particles.hit(player.x, player.y, '#ffffff');
+
+  explosion(x, y, color?, count?)
+    Large multi-ring explosion suitable for boss deaths or bombs.
+      particles.explosion(boss.x, boss.y, '#ff6600', 30);
+
+  sparkle(x, y, color?)
+    Subtle upward sparkle, good for pickups and collectibles.
+      particles.sparkle(coin.x, coin.y, '#ffee00');
+
+  dustPuff(x, y, color?)
+    Ground-level dust puff for landing, sliding, or wall impacts.
+      particles.dustPuff(player.x, player.y + 16, '#aaaaaa');
+
+UTILITIES
+
+  clear()
+    Deactivate all particles. Call on game reset.
+      particles.clear();
+
+  activeCount → number
+    Number of currently active particles. Useful for debug overlays.
+
+
+--------------------------------------------------------------------------------
+  13. CollisionUtils
+      src/systems/Collision.js
+--------------------------------------------------------------------------------
+
+All methods are static. No instantiation needed. Provides AABB broad-phase,
+SAT narrow-phase, circle checks, and canvas boundary detection.
+
+  import { CollisionUtils } from './systems/Collision.js';
+
+  Objects must implement:
+    getBroadBounds() → { left, right, top, bottom }   for AABB
+    getVertices()    → Point[]                         for SAT
+
+  Both of these are provided by GameObject automatically.
+
+AABB BROAD PHASE
+
+  CollisionUtils.checkAABB(objA, objB) → boolean
+    Fast box overlap test. Use as a cheap pre-filter before SAT.
+
+SAT NARROW PHASE
+
+  CollisionUtils.checkSAT(objA, objB) → boolean
+    Full Separating Axis Theorem test. Works for any convex polygon.
+
+  CollisionUtils.checkAABBAndSAT(objA, objB) → boolean
+    Runs AABB first; if that passes, runs SAT. This is the recommended
+    method for most gameplay collision checks.
+
+      if (CollisionUtils.checkAABBAndSAT(player, enemy)) {
+          player.takeDamage();
+      }
+
+  CollisionUtils.checkSATWithMTV(objA, objB) → { normal, depth } | null
+    Returns the Minimum Translation Vector to resolve the overlap, or null
+    if there is no collision. Use this for physics resolution.
+
+      const mtv = CollisionUtils.checkSATWithMTV(ballObj, wallObj);
+      if (mtv) {
+          velocity = velocity.reflect(mtv.normal);
+          ball.x += mtv.normal.x * mtv.depth;
+          ball.y += mtv.normal.y * mtv.depth;
+      }
+
+CIRCLE HELPERS
+
+  CollisionUtils.checkCircles(ax, ay, rA, bx, by, rB) → boolean
+    Circle vs circle test.
+      if (CollisionUtils.checkCircles(p.x, p.y, p.radius, e.x, e.y, e.radius)) {}
+
+  CollisionUtils.checkCircleAABB(cx, cy, r, rx, ry, rw, rh) → boolean
+    Circle vs axis-aligned rectangle.
+      if (CollisionUtils.checkCircleAABB(ball.x, ball.y, ball.r, tile.x, tile.y, 32, 32)) {}
+
+CANVAS BOUNDARIES
+
+  CollisionUtils.checkBoundaries(obj, canvas) → 'left'|'right'|'top'|'bottom'|null
+    Checks whether key extends past any edge of the canvas. obj must have
+    x, y as the top-left corner, plus width and height.
+
+      const edge = CollisionUtils.checkBoundaries(ball, canvas);
+      if (edge === 'left' || edge === 'right') velocity.x *= -1;
+      if (edge === 'top'  || edge === 'bottom') velocity.y *= -1;
+
+
+================================================================================
+  RENDERING
+================================================================================
+
+--------------------------------------------------------------------------------
+  14. Renderer
+      src/rendering/Renderer.js
+--------------------------------------------------------------------------------
+
+Abstract base class for a layered render pipeline. Extend it and override
+the layer methods. Includes a built-in screen-shake effect that is applied
+to all layers via a canvas translate.
+
+  import { Renderer } from './rendering/Renderer.js';
+
+CONSTRUCTOR
+
+  new Renderer(canvas, { bgColor?, pixelArt? })
+
+    bgColor    Clear color (default '#000000').
+    pixelArt   When true, disables imageSmoothingEnabled — keeps pixels crisp.
+
+LAYER METHODS (override in subclass)
+
+  clear(ctx)           Fill canvas with bgColor. Called first.
+  drawBackground(ctx)  Sky, tilemap, parallax — drawn below game objects.
+  drawWorld(ctx)       Main game objects.
+  drawHUD(ctx)         Score, health bars, timers — drawn above everything.
+  drawDebugOverlay(ctx) Hitboxes, normals, FPS — stripped in production.
+
+MAIN CALL
+
+  render(ctx)
+    Called from the game loop. Runs screen-shake translation, then calls
+    each layer method in order.
+      renderer.render(ctx);
+
+SCREEN SHAKE
+
+  shake(intensity, duration)
+    Trigger shake. Subsequent calls take the longer of the two durations.
+
+  updateShake(dt)
+    Advance the shake timer. Call once per frame in your update().
+
+EXAMPLE
+
+  class GameRenderer extends Renderer {
+      constructor(canvas, camera, player, enemies) {
+          super(canvas, { bgColor: '#0a0a12' });
+          this.camera  = camera;
+          this.player  = player;
+          this.enemies = enemies;
+      }
+      drawWorld(ctx) {
+          this.camera.begin(ctx);
+          this.player.draw(ctx);
+          for (const e of this.enemies) e.draw(ctx);
+          this.camera.end(ctx);
+      }
+      drawHUD(ctx) {
+          ArcadeRenderer.pixelText(ctx, `HP: ${this.player.hp}`, 10, 10, 12, '#44ff88');
+      }
+  }
+
+
+--------------------------------------------------------------------------------
+  15. ArcadeRenderer
+      src/rendering/ArcadeRenderer.js
+--------------------------------------------------------------------------------
+
+Static helpers for retro-style visuals. All methods take ctx as the first
+argument. No instantiation needed.
+
+  import { ArcadeRenderer } from './rendering/ArcadeRenderer.js';
+
+COLOR PALETTE (ArcadeRenderer.COLORS)
+
+  RED, BLUE, YELLOW, GREEN, MAGENTA, CYAN, ORANGE, PURPLE,
+  WHITE, BLACK, DARK_BLUE, PINK, NEON_GREEN, ARCADE_YELLOW
+
+SHAPES
+
+  ArcadeRenderer.roundedTile(ctx, x, y, w, h, color, radius?, outlineWidth?)
+    Filled rounded rectangle with a black border. Good for tiles and cards.
+      ArcadeRenderer.roundedTile(ctx, 10, 10, 64, 64, '#4444ff');
+
+  ArcadeRenderer.glowRect(ctx, x, y, w, h, color, blur?)
+    Blurred shadow glow around a rectangle. Use for neon or power-up effects.
+      ArcadeRenderer.glowRect(ctx, x, y, w, h, '#44ffff', 15);
+
+  ArcadeRenderer.circle(ctx, cx, cy, r, fill, stroke?, lineWidth?)
+    Filled circle with optional stroke.
+      ArcadeRenderer.circle(ctx, player.x, player.y, 16, '#44ff88', '#000', 2);
+
+  ArcadeRenderer.line(ctx, x1, y1, x2, y2, color?, width?)
+    Straight line between two points.
+
+  ArcadeRenderer.polyline(ctx, points[], color?, width?, closed?)
+    Connected chain of points. Pass closed=true to close the path.
+
+  ArcadeRenderer.polygon(ctx, points[], fill, stroke?, lineWidth?)
+    Filled polygon from an array of {x,y} points.
+
+BACKGROUNDS
+
+  ArcadeRenderer.dottedBackground(ctx, width, height, dotSize?, spacing?, color?)
+    Draws a repeating dot grid. Classic arcade feel.
+      ArcadeRenderer.dottedBackground(ctx, canvas.width, canvas.height);
+
+  ArcadeRenderer.scanlines(ctx, width, height, alpha?)
+    Semi-transparent horizontal bars for a CRT monitor look.
+      ArcadeRenderer.scanlines(ctx, canvas.width, canvas.height, 0.06);
+
+TEXT
+
+  ArcadeRenderer.pixelText(ctx, text, x, y, size?, color?, shadowColor?)
+    Renders text using "Press Start 2P" (falls back to monospace). Top-left
+    anchored. Optional drop shadow for legibility over backgrounds.
+      ArcadeRenderer.pixelText(ctx, `SCORE ${score.points}`, 10, 10, 14, '#ffee00');
+
+  ArcadeRenderer.pixelTextCentered(ctx, text, cx, cy, size?, color?)
+    Same but centered on (cx, cy). Good for menus and game-over screens.
+      ArcadeRenderer.pixelTextCentered(ctx, 'GAME OVER', cx, cy, 24, '#ff4444');
+
+  ArcadeRenderer.retroText(ctx, text, x, y, size?, color?)
+    Bold monospace text. Simpler and no external font dependency.
+
+PROGRESS BARS
+
+  ArcadeRenderer.progressBar(ctx, x, y, w, h, fill, fillColor, bgColor?, borderColor?)
+    Horizontal bar where fill is 0–1. Used for health, combo, cooldowns.
+      ArcadeRenderer.progressBar(ctx, 10, 40, 100, 10,
+          player.hp / player.maxHp, '#44ff88');
+
+      // With combo system:
+      ArcadeRenderer.progressBar(ctx, barX, barY, 110, 12,
+          score.combo.barFill, ArcadeRenderer.COLORS.NEON_GREEN);
+
+
+================================================================================
+  CONSTANTS
+================================================================================
+
+--------------------------------------------------------------------------------
+  16. GAME_STATES
+      src/constants/GameStates.js
+--------------------------------------------------------------------------------
+
+  import { GAME_STATES } from './constants/GameStates.js';
+
+  GAME_STATES.MENU       'MENU'
+  GAME_STATES.PLAYING    'PLAYING'
+  GAME_STATES.PAUSED     'PAUSED'
+  GAME_STATES.GAMEOVER   'GAMEOVER'
+  GAME_STATES.WIN        'WIN'
+
+  These string values are what GameManager stores in currentState and emits
+  through EventBus on 'stateChange' events. When you need custom states,
+  add them here and update any allowedTransitions maps you pass to
+  GameManager.
+
+
+================================================================================
+  END OF DOCUMENT
+================================================================================
