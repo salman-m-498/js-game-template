@@ -30,6 +30,7 @@ export class ParticleSystem {
             type: 'square',   // 'square' | 'spark' | 'circle' | 'ring'
             shrink: true,
             ringRadius: 0, ringGrow: 0,
+            layer: 'front',   // 'back' | 'front'
         }));
     }
 
@@ -68,10 +69,11 @@ export class ParticleSystem {
 
     // ── Draw ──────────────────────────────────────────────────────────────────
 
-    draw(ctx) {
+    draw(ctx, layer = 'all') {
         ctx.save();
         for (const p of this._pool) {
             if (!p.active || p.alpha <= 0) continue;
+            if (layer !== 'all' && p.layer !== layer) continue;
             ctx.globalAlpha = p.alpha;
 
             if (p.type === 'ring') {
@@ -114,7 +116,7 @@ export class ParticleSystem {
         return null; // pool full — drop rather than allocate
     }
 
-    _emit(x, y, vx, vy, size, color, maxLife, gravity = 0, drag = 0.92, shrink = true, type = 'square') {
+    _emit(x, y, vx, vy, size, color, maxLife, gravity = 0, drag = 0.92, shrink = true, type = 'square', layer = 'front') {
         const p = this._acquire();
         if (!p) return;
         p.active = true;
@@ -123,6 +125,7 @@ export class ParticleSystem {
         p.alpha = 1; p.life = 0; p.maxLife = maxLife;
         p.gravity = gravity; p.drag = drag;
         p.shrink = shrink; p.type = type;
+        p.layer = layer;
         p.ringRadius = 0; p.ringGrow = 0;
     }
 
@@ -214,6 +217,15 @@ export class ParticleSystem {
                 2 + Math.random() * 3, color, 0.4 + Math.random() * 0.3,
                 -20, 0.93, true, 'circle');
         }
+    }
+
+    /**
+     * Single subtle dust sprite for movement trails (cheap and pool-friendly).
+     */
+    moveDust(x, y, color = '#9f947f', size = 6, life = 0.34, layer = 'back') {
+        const vx = (Math.random() * 2 - 1) * 10;
+        const vy = -6 - Math.random() * 8;
+        this._emit(x, y, vx, vy, size, color, life, -6, 0.9, true, 'circle', layer);
     }
 
     /**

@@ -1,6 +1,6 @@
 ================================================================================
   JS GAME TEMPLATE — API REFERENCE
-  Last updated: March 15, 2026
+  Last updated: April 18, 2026
 ================================================================================
 
 This document covers every module in the template. Modules are grouped by
@@ -29,13 +29,17 @@ applicable), and all public methods and properties with practical examples.
     11. ScoreSystem         (src/systems/Score.js)
     12. ParticleSystem      (src/systems/ParticleSystem.js)
     13. CollisionUtils      (src/systems/Collision.js)
+    14. SoundManager        (src/systems/SoundManager.js)
+    15. WaveManager         (src/systems/WaveManager.js)
 
   RENDERING
-    14. Renderer            (src/rendering/Renderer.js)
-    15. ArcadeRenderer      (src/rendering/ArcadeRenderer.js)
+    16. Renderer            (src/rendering/Renderer.js)
+    17. ArcadeRenderer      (src/rendering/ArcadeRenderer.js)
+    18. SpriteLoader        (src/rendering/SpriteLoader.js)
+    19. VisualState         (src/rendering/VisualState.js)
 
   CONSTANTS
-    16. GAME_STATES         (src/constants/GameStates.js)
+    20. GAME_STATES         (src/constants/GameStates.js)
 
 
 ================================================================================
@@ -151,9 +155,10 @@ EXAMPLE
      src/core/InputManager.js
 --------------------------------------------------------------------------------
 
-Centralizes keyboard, mouse, and touch input. All state is polled inside the
-game loop rather than using scattered event listeners. Touch events are
-proxied to the mouse state so mobile and desktop share the same API.
+Centralizes keyboard, mouse, touch, and gamepad input. All state is polled
+inside the game loop rather than using scattered event listeners. Touch
+events are proxied to the mouse state so mobile and desktop share the same
+API. Supports pointer lock and standard gamepad polling.
 
   import { InputManager } from './core/InputManager.js';
 
@@ -161,7 +166,8 @@ CONSTRUCTOR
 
   new InputManager(canvas: HTMLCanvasElement)
     Attaches all listeners to the window (keyboard) and the canvas (mouse,
-    touch, wheel). Sets tabindex on the canvas so it can receive key events.
+    touch, wheel). Registers pointer lock change listeners on the document.
+    Sets tabindex on the canvas so it can receive key events.
 
 POLLING METHODS
 
@@ -194,11 +200,51 @@ MOUSE PROPERTIES (input.mouse)
 
       if (input.mouse.justLeft) fireAt(input.mouse.x, input.mouse.y);
 
+GAMEPAD SUPPORT
+
+  getGamepadState() → object
+    Poll and return the current gamepad state. Properties:
+
+    connected        True when a gamepad is connected.
+    leftX, leftY     Left analog stick axes (-1 to 1, deadzone applied).
+    rightX, rightY   Right analog stick axes.
+    aPressed         True while the A button (button 0) is held.
+    startPressed     True while Start (button 9) is held.
+    rightPressed     True while right bumper/trigger (5 or 7) is held.
+    justAPressed     True on the frame A was first pressed.
+    justStartPressed True on the frame Start was first pressed.
+    justRightPressed True on the frame right bumper/trigger was first pressed.
+
+    D-pad overrides the left stick when pressed.
+
+      const gp = input.getGamepadState();
+      if (gp.connected) {
+          player.x += gp.leftX * speed * dt;
+          player.y += gp.leftY * speed * dt;
+          if (gp.justAPressed) player.jump();
+      }
+
+POINTER LOCK
+
+  Pointer lock is detected automatically. When the canvas has pointer lock,
+  mouse movement uses `movementX`/`movementY` deltas clamped to the canvas.
+  Mouse position remains valid in both locked and unlocked modes.
+
+MOUSE HELPERS
+
+  consumeMouseMoved() → boolean
+    Returns true if the mouse moved since last frame, then resets the flag.
+    Useful for toggling between mouse and gamepad aim.
+
+  setMousePosition(x, y)
+    Manually set the mouse position (clamped to canvas bounds).
+
 OTHER METHODS
 
   update()
-    MUST be called at the end of every game loop frame. Clears justPressed,
-    justReleased, justLeft, justRight, and wheel state.
+    MUST be called at the end of every game loop frame. Polls gamepad state,
+    saves previous button states, and clears justPressed, justReleased,
+    justLeft, justRight, wheel, and mouseMovedSinceLastFrame.
 
       // Always the last thing in your update():
       input.update();
@@ -797,12 +843,15 @@ own logic at each transition.
 
 CONSTRUCTOR
 
-  new GameManager({ initialState?, allowedTransitions?, onReset? })
+  new GameManager({ initialState?, allowedTransitions?, onReset?, progressStorageKey? })
 
     initialState         Defaults to GAME_STATES.MENU.
     allowedTransitions   Optional map of { fromState: ['toState', ...] }.
                          When omitted, all transitions are permitted.
     onReset              Callback fired when start() is called.
+    progressStorageKey   localStorage key for persistent progression tracking.
+                         When set, highest wave cleared is saved/loaded
+                         automatically. Pass null to disable (default).
 
 STATE QUERIES
 
@@ -828,6 +877,21 @@ STATE TRANSITIONS
   toMenu()      Any → MENU.
   toGameOver()  Any → GAMEOVER.
   toWin()       Any → WIN.
+
+PROGRESSION TRACKING
+
+  getHighestWaveCleared() → number
+    Returns the highest wave number ever completed across sessions.
+
+  setHighestWaveCleared(waveNumber)
+    Update the high water mark. Ignored if waveNumber is not higher than the
+    current value. Automatically saves to localStorage if progressStorageKey
+    was provided.
+
+      gm.setHighestWaveCleared(wm.waveNumber);
+
+  clearProgress()
+    Reset wave tracking to 0 and clear localStorage entry.
 
 LIFECYCLE HOOKS (override in subclass)
 
@@ -961,9 +1025,14 @@ PER-FRAME
   update(dt)
     Advance all active particles: move, apply drag, apply gravity, fade alpha.
 
-  draw(ctx)
+  draw(ctx, layer?)
     Draw all active particles. Supports four types: 'square', 'circle',
-    'spark', and 'ring'.
+    'spark', and 'ring'. Pass a layer name ('back' or 'front') to draw
+    only particles on that layer, or omit / pass 'all' to draw everything.
+
+      particles.draw(ctx, 'back');   // behind game objects
+      // ... draw game objects ...
+      particles.draw(ctx, 'front');  // in front of game objects
 
 BUILT-IN EMITTERS
 
@@ -988,6 +1057,16 @@ BUILT-IN EMITTERS
   dustPuff(x, y, color?)
     Ground-level dust puff for landing, sliding, or wall impacts.
       particles.dustPuff(player.x, player.y + 16, '#aaaaaa');
+
+  moveDust(x, y, color?, size?, life?, layer?)
+    Single subtle dust particle for movement trails. Very cheap — suitable
+    for calling every frame while a character moves.
+      particles.moveDust(player.x, player.y + 16, '#9f947f');
+
+  directional(x, y, angle, color, count?, spread?)
+    Directional burst of sparks. Useful for projectile trails or shoot
+    effects. angle is direction in radians; spread is half-angle.
+      particles.directional(gun.x, gun.y, aimAngle, '#ff8800', 8, 0.4);
 
 UTILITIES
 
@@ -1065,12 +1144,217 @@ CANVAS BOUNDARIES
       if (edge === 'top'  || edge === 'bottom') velocity.y *= -1;
 
 
+--------------------------------------------------------------------------------
+  14. SoundManager
+      src/systems/SoundManager.js
+--------------------------------------------------------------------------------
+
+Web Audio API sound system with separate BGM and SFX channels routed through
+a master gain. Features include: preloading, BGM crossfade, automatic SFX
+ducking (BGM dips when SFX plays), per-key concurrent-instance limiting,
+pitch variance for natural sound, and localStorage volume persistence.
+
+  import { SoundManager } from './systems/SoundManager.js';
+
+CONSTRUCTOR
+
+  new SoundManager({ storageKey?, bgmVolume?, sfxVolume?, masterVolume?, maxConcurrent? })
+
+    storageKey       localStorage key for saved volumes (default: 'game-audio-settings').
+    bgmVolume        Default BGM volume 0–1 (default: 0.4).
+    sfxVolume        Default SFX volume 0–1 (default: 0.5).
+    masterVolume     Default master volume 0–1 (default: 0.8).
+    maxConcurrent    Max simultaneous instances of the same SFX key (default: 4).
+
+  The AudioContext is created lazily on first use. A user-gesture listener
+  (click / keydown / touch) automatically resumes suspended contexts.
+
+PRELOADING
+
+  await sound.preloadAll(manifest)
+    Pass a plain object mapping keys to audio file URLs. Returns a promise
+    that resolves once all files are loaded and decoded.
+
+      await sound.preloadAll({
+          bgm_title:  'assets/audio/title.ogg',
+          bgm_game:   'assets/audio/battle.wav',
+          sfx_jump:   'assets/audio/jump.wav',
+          sfx_hit:    'assets/audio/hit.ogg',
+      });
+
+  ready → boolean
+    True after preloadAll() has settled.
+
+BGM PLAYBACK
+
+  playBGM(key, { fadeIn? })
+    Play a background music track with crossfade. If another BGM is already
+    playing, the old one fades out while the new one fades in.
+
+      sound.playBGM('bgm_game', { fadeIn: 1.5 });
+
+  stopBGM(fadeOut?)
+    Stop the current BGM with a fade-out (default 1 second).
+
+  duckBGM(fraction?)
+    Temporarily reduce BGM volume (e.g. during pause overlay).
+      sound.duckBGM(0.3);
+
+  restoreBGM()
+    Restore BGM to full channel volume after ducking.
+
+SFX PLAYBACK
+
+  playSFX(key, { volume?, pitchVariance?, output? })
+    Play a one-shot sound effect.
+
+    volume         Relative multiplier (default 1).
+    pitchVariance  Random detune range ± (default 0.05). Set 0 for exact pitch.
+    output         'sfx' (default) routes through SFX gain;
+                   'master' bypasses the SFX bus.
+
+      sound.playSFX('sfx_hit', { volume: 0.8, pitchVariance: 0.1 });
+
+    When an SFX plays, BGM is automatically ducked so the SFX punches
+    through. When the SFX ends, BGM restores smoothly.
+
+  playRandomSFX(keys[], opts?)
+    Pick a random key from the array and play it. Useful for footstep or
+    impact sound groups.
+
+      const FOOTSTEPS = ['step_1', 'step_2', 'step_3'];
+      sound.playRandomSFX(FOOTSTEPS, { volume: 0.5 });
+
+VOLUME CONTROLS
+
+  setVolume(channel, value)
+    Set volume for 'bgm', 'sfx', or 'master' (0–1). Saves to localStorage.
+      sound.setVolume('master', 0.6);
+
+  getVolume(channel) → number
+    Read current volume for a channel.
+
+  resetSettings()
+    Reset all volumes to defaults and clear the localStorage entry.
+
+
+--------------------------------------------------------------------------------
+  15. WaveManager
+      src/systems/WaveManager.js
+--------------------------------------------------------------------------------
+
+Generic wave progression system for wave-based or survival games. Manages a
+state machine (IDLE → ACTIVE → BREATHER → next wave or COMPLETE), spawn
+timing with weighted type selection, directional spawning from cardinal
+edges, and special one-off spawns within a wave.
+
+  import { WaveManager } from './systems/WaveManager.js';
+
+CONSTRUCTOR
+
+  new WaveManager(waveData, options)
+
+  waveData is an array of wave definitions:
+
+    [
+      {
+        duration:      45,       // wave length in seconds
+        spawnInterval: 3,        // seconds between spawns
+        mix: [
+          { type: 'skeleton', weight: 7 },
+          { type: 'archer',   weight: 3 },
+        ],
+        spawnDirs: ['N', 'S', 'E', 'W'],  // cardinal spawn directions
+        specials: [
+          { atTime: 20, type: 'boss', dir: 'N' },  // one-off spawn
+        ],
+      },
+      // ...
+    ]
+
+  options:
+
+    spawnHandler(type, x, y, dir)
+      Called each time a spawn is triggered. You create and activate the
+      entity in this callback.
+
+        spawnHandler(type, x, y, dir) {
+            const enemy = pool.acquire(type);
+            enemy.activate(x, y);
+        }
+
+    bounds          { width, height } — dimensions used to calculate spawn
+                    positions outside the visible area.
+    breatherDuration  Seconds between waves (default 5).
+    spawnMargin       Pixel offset outside bounds for spawn points (default 60).
+    spawnJitter       Random positional scatter (default 80).
+    cleanupTimeout    Extra seconds after wave timer to force-end if enemies
+                      remain (default 30).
+    isWaveClear       () => boolean — optional callback to check if all
+                      enemies are dead before ending the wave.
+
+ACCESSORS
+
+  waveNumber → number       1-based current wave number.
+  totalWaves → number       Total waves in the data array.
+  isActive → boolean        True during an active wave.
+  isBreather → boolean      True during the breather between waves.
+  isComplete → boolean      True after the final wave ends.
+  isIdle → boolean          True before startWaves() is called.
+  state → string            Raw state string.
+  waveTimeLeft → number     Seconds remaining in current wave.
+  breatherFraction → number 0→1 progress through breather.
+  breatherTimeLeft → number Seconds remaining in breather.
+
+METHODS
+
+  reset()
+    Reset to initial state. Call on game restart.
+
+  startWaves()
+    Begin wave 1.
+
+  update(dt)
+    Advance wave logic. Call every frame while playing.
+
+CALLBACKS
+
+  onWaveStart    (waveNumber) => void — set to receive wave start events.
+  onWaveBreather (waveNumber) => void — set to receive breather start events.
+  onComplete     () => void — set to receive the all-waves-done event.
+
+  Events are also emitted on EventBus: 'wave:start', 'wave:breather',
+  'wave:complete'.
+
+EXAMPLE
+
+  const wm = new WaveManager(WAVE_DATA, {
+      bounds: { width: canvas.width, height: canvas.height },
+      spawnHandler(type, x, y, dir) {
+          const enemy = enemyPool.acquire(type);
+          enemy.activate(x, y, princess);
+      },
+      isWaveClear: () => enemyPool.activeCount === 0,
+  });
+
+  wm.onWaveStart = (n) => showBanner(`Wave ${n}`);
+  wm.onComplete  = ()  => gameManager.toWin();
+  wm.startWaves();
+
+  // In update:
+  wm.update(dt);
+
+  // HUD:
+  ArcadeRenderer.pixelText(ctx, `Wave ${wm.waveNumber}/${wm.totalWaves}`, 10, 10);
+  ArcadeRenderer.progressBar(ctx, 10, 30, 100, 8, 1 - wm.waveTimeLeft / 60, '#44ff88');
+
+
 ================================================================================
   RENDERING
 ================================================================================
 
 --------------------------------------------------------------------------------
-  14. Renderer
+  16. Renderer
       src/rendering/Renderer.js
 --------------------------------------------------------------------------------
 
@@ -1132,7 +1416,7 @@ EXAMPLE
 
 
 --------------------------------------------------------------------------------
-  15. ArcadeRenderer
+  17. ArcadeRenderer
       src/rendering/ArcadeRenderer.js
 --------------------------------------------------------------------------------
 
@@ -1205,12 +1489,157 @@ PROGRESS BARS
           score.combo.barFill, ArcadeRenderer.COLORS.NEON_GREEN);
 
 
+--------------------------------------------------------------------------------
+  18. SpriteLoader
+      src/rendering/SpriteLoader.js
+--------------------------------------------------------------------------------
+
+Loads and caches HTMLImageElement instances by key. Provides loading progress
+tracking. Create one loader at startup, load a manifest of assets, then
+retrieve images by key during rendering.
+
+  import { SpriteLoader } from './rendering/SpriteLoader.js';
+
+CONSTRUCTOR
+
+  new SpriteLoader()
+    Creates an empty loader with an internal image cache.
+
+PROPERTIES
+
+  progress → number
+    Loading progress from 0 to 1. Returns 1 when idle (no pending loads).
+
+      // Show a loading bar:
+      ArcadeRenderer.progressBar(ctx, x, y, w, h, loader.progress, '#44ff88');
+
+METHODS
+
+  load(manifest) → Promise<void>
+    Load an array of { key, path } objects. The returned promise resolves
+    when all images have settled (loaded or failed). Failed images log a
+    warning and return null from get().
+
+      const sprites = new SpriteLoader();
+      await sprites.load([
+          { key: 'player',    path: 'assets/sprites/player.png' },
+          { key: 'enemy',     path: 'assets/sprites/enemy.png' },
+          { key: 'bg',        path: 'assets/sprites/background.png' },
+      ]);
+
+  get(key) → HTMLImageElement | null
+    Retrieve a loaded image by key. Returns null if the key was never loaded
+    or failed to load.
+
+      const img = sprites.get('player');
+      if (img) ctx.drawImage(img, x, y);
+
+EXAMPLE
+
+  // At startup:
+  const sprites = new SpriteLoader();
+  await sprites.load(SPRITE_MANIFEST);
+
+  // In a game object:
+  draw(ctx) {
+      const img = sprites.get('player');
+      ctx.drawImage(img, this.x - 16, this.y - 16, 32, 32);
+  }
+
+
+--------------------------------------------------------------------------------
+  19. VisualState
+      src/rendering/VisualState.js
+--------------------------------------------------------------------------------
+
+Per-entity visual juice controller. Handles movement wobble, hit flash,
+knockback tilt, death dissolve with a ghost-rise effect, and direction-
+change pop. Pair with the drawSprite() helper for automatic application.
+
+  import { VisualState, drawSprite, drawGroundShadow } from './rendering/VisualState.js';
+
+CONSTRUCTOR
+
+  new VisualState()
+    All properties start at neutral values (scale 1, rotation 0).
+
+PROPERTIES
+
+  scaleX, scaleY   Current draw scale (modified by wobble, pop, death).
+  rotation         Current rotation in radians (modified by tilt, death spin).
+  isDying          True while the death dissolve is playing.
+  isTinted → bool  True when the hit-flash overlay should be drawn.
+  lateralTilt → number   Movement-based tilt in radians (±5°).
+  deathComplete → bool    True once the death animation has fully finished.
+  ghostAlpha       Alpha for the rising ghost copy during death.
+  ghostOffsetY     Y offset for the ghost copy.
+
+TRIGGERS
+
+  triggerHit(impactAngle?)
+    Flash white for 2 frames and tilt away from the impact angle.
+      this.vs.triggerHit(Math.atan2(dy, dx));
+
+  triggerDeath()
+    Begin the dissolve animation (scale to zero, 720° spin, ghost rises).
+      this.vs.triggerDeath();
+
+  triggerDirectionPop()
+    Quick scale pop when the entity changes movement direction.
+      this.vs.triggerDirectionPop();
+
+UPDATE
+
+  update(dt, velX?, velY?) → boolean
+    Call every frame. Pass entity velocity for wobble/tilt calculation.
+    Returns true while the death animation is still playing.
+
+      const stillDying = this.vs.update(dt, this.vx, this.vy);
+      if (this.vs.deathComplete) this.active = false;
+
+HELPER FUNCTIONS (standalone exports)
+
+  drawGroundShadow(ctx, cx, cy, w, h, alpha?)
+    Draw an elliptical ground shadow beneath a sprite.
+
+  drawSprite(ctx, img, cx, cy, w, h, vs, fallbackColor?)
+    Draw a sprite image centered at (cx, cy) with all VisualState modifiers
+    applied (scale, rotation, tilt, hit flash, death ghost). Falls back to
+    a colored rectangle when img is null — useful during prototyping.
+
+      // In your entity’s draw():
+      drawSprite(ctx, this.sprite, this.x, this.y, 32, 48, this.vs);
+
+EXAMPLE
+
+  class Enemy extends GameObject {
+      constructor(x, y, sprite) {
+          super(x, y, 32, 48);
+          this.vs = new VisualState();
+          this.sprite = sprite;
+      }
+      update(dt) {
+          this.vs.update(dt, this.vx, this.vy);
+          if (this.vs.deathComplete) this.active = false;
+      }
+      takeDamage(angle) {
+          this.vs.triggerHit(angle);
+      }
+      die() {
+          this.vs.triggerDeath();
+      }
+      draw(ctx) {
+          drawSprite(ctx, this.sprite, this.x, this.y, 32, 48, this.vs);
+      }
+  }
+
+
 ================================================================================
   CONSTANTS
 ================================================================================
 
 --------------------------------------------------------------------------------
-  16. GAME_STATES
+  20. GAME_STATES
       src/constants/GameStates.js
 --------------------------------------------------------------------------------
 

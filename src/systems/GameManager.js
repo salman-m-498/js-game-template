@@ -24,12 +24,17 @@ export class GameManager {
      * @param {object} [options.allowedTransitions]
      *   Map of { fromState: [toState, ...] }. Omit to allow any transition.
      * @param {function} [options.onReset]  Optional reset callback
+     * @param {string|null} [options.progressStorageKey] localStorage key for persistent progression
      */
-    constructor({ initialState = GAME_STATES.MENU, allowedTransitions = null, onReset = null } = {}) {
+    constructor({ initialState = GAME_STATES.MENU, allowedTransitions = null, onReset = null, progressStorageKey = null } = {}) {
         this.currentState        = initialState;
         this._prevState          = null;
         this._allowedTransitions = allowedTransitions;
         this._onReset            = onReset;
+        this._progressStorageKey = progressStorageKey;
+        this._highestWaveCleared = 0;
+
+        this._loadProgress();
     }
 
     // ── State access ──────────────────────────────────────────────────────────
@@ -84,6 +89,51 @@ export class GameManager {
     start() {
         if (this._onReset) this._onReset();
         this.setState(GAME_STATES.PLAYING);
+    }
+
+    // ── Progression tracking ──────────────────────────────────────────────────
+
+    getHighestWaveCleared() {
+        return this._highestWaveCleared;
+    }
+
+    setHighestWaveCleared(waveNumber) {
+        const nextWave = Math.max(this._highestWaveCleared, Number(waveNumber) || 0);
+        if (nextWave === this._highestWaveCleared) return;
+        this._highestWaveCleared = nextWave;
+        this._saveProgress();
+    }
+
+    _saveProgress() {
+        if (!this._progressStorageKey) return;
+        try {
+            localStorage.setItem(this._progressStorageKey, JSON.stringify({
+                highestWaveCleared: this._highestWaveCleared,
+            }));
+        } catch (e) {
+            console.error('[GameManager] Failed to save progression:', e);
+        }
+    }
+
+    _loadProgress() {
+        if (!this._progressStorageKey) return;
+        try {
+            const raw = localStorage.getItem(this._progressStorageKey);
+            if (!raw) return;
+            const data = JSON.parse(raw);
+            this._highestWaveCleared = Math.max(0, Number(data?.highestWaveCleared) || 0);
+        } catch (e) {
+            console.error('[GameManager] Failed to load progression:', e);
+            this._highestWaveCleared = 0;
+        }
+    }
+
+    clearProgress() {
+        this._highestWaveCleared = 0;
+        if (!this._progressStorageKey) return;
+        try {
+            localStorage.removeItem(this._progressStorageKey);
+        } catch (_) {}
     }
 
     pause() {
